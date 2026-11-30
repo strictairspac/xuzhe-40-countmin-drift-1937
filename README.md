@@ -10,12 +10,25 @@
 2. 窗口草图构建与并表
 3. 高频候选与碰撞复核
 4. 器材维护交接单
+5. 到期凭单清理
 
 ## 核心机制
 
 每柜按 BLAKE2s 固定种子构建正计数 Count-Min 草图，MySQL 按同窗口和桶号逐格求和。对已知归因码取各行最小计数，高频入选使用本期的上界，精确核对当前数量和相比基线的整数增量。再与独立 SQL 全量结果核对可交接项，无遗漏才导出。
 
 每批最多 12 个柜台窗口和 64 项归因码，原始输入和结果由普通业务表留存。草图桶及凭单对照表在运行连接内隔离。仅接受正权重，两个窗口的持续时间由上游统一。当前报告按件数增量判定，没有归一化为借还率。
+
+## 月底凭单清理
+
+保存批次时即按柜台、窗口和归因码冻结一份合计台账（`batch_aggregates`）。批次创建满 `RECEIPT_RETENTION_MS`（默认 30 天）后到期，管理员可调用 `POST /api/retention/purge` 清理单个批次或全部到期批次：
+
+- 清理前先在行锁事务内把冻结台账与当前流水逐格对账。有出入的批次返回 `status=retained` 与 `conflict=reconciliation_mismatch`，原凭单原样保留。
+- 对账一致才把原始凭单压缩成按柜台窗口的归因码合计（`compacted: true`），并在同一事务写入清理记录与审计事件。清理后不再保留原凭单。
+- 压缩前后的合计完全一致，旧批次仍可用新的件数与增量门槛重查：在 `POST /api/runs` 里传 `minimum_count`、`minimum_increase` 即可覆盖快照内的门槛，复核报出的归因码和精确件数与清理前按同样门槛查得的一致。
+- 清理与复核并发时，复核在临时表内一次性读全基准和本期流水，不受清理事务影响。
+- 清理按批次主键行锁并以 `batch_purges` 标记幂等：中断后重试返回 `status=already_compacted`，不会重复扣除或累计件数。旧交接结果保存在 `run_evidence`，清理从不改写，照常可查可导出。
+
+`GET /api/retention` 列出已到期待清理的批次（仅管理员）。
 
 ## 启动
 
@@ -45,7 +58,7 @@ API 网关 `http://127.0.0.1:18279`。直接后端端口为 `19279`，数据库�
 |---|---|
 | `viewer@demo.local` | 读取输入、任务和下载已完成证据 |
 | `operator@demo.local` | 读取并提交输入和执行任务 |
-| `admin@demo.local` | 以上权限及读取审计记录 |
+| `admin@demo.local` | 以上权限及读取审计记录、执行月底凭单清理 |
 
 ## 业务交班剧本
 
@@ -56,6 +69,7 @@ API 网关 `http://127.0.0.1:18279`。直接后端端口为 `19279`，数据库�
 5. POST `/api/runs` 携带 `{"input_id":"<新批次 ID>"}` 创建后台执行。
 6. GET `/api/runs/{id}` 直到状态为 `succeeded`。分柜汇总当前 27 条和基准 13 条，复查 MISSING-STONE 从 4 升到 13、碰撞提名 LOOSE-LID 的真实计数仅为 2。
 7. GET `/api/runs/{id}/export` 下载 JSON。管理员可以从 `/api/audit` 查到创建、排队和完成记录。
+8. 月底清理：管理员 POST `/api/retention/purge` 携带 `{"input_id":"<到期批次 ID>"}`（或 `{"all_expired":true}`）。清理后用同一 `minimum_count`/`minimum_increase` 重新提交运行，交接项的归因码与精确件数应与清理前一致。
 
 ```json
 {
@@ -129,9 +143,9 @@ API 网关 `http://127.0.0.1:18279`。直接后端端口为 `19279`，数据库�
 
 - `backend/src/domain/` 包含业务规格、输入、样本和机制实现。
 - `backend/src/routes/`、`services/`、`repositories/` 对应接口、执行和存取。
-- `backend/src/models.py` 定义用户、批次、任务、运行证据与审计表。
+- `backend/src/models.py` 定义用户、批次、任务、运行证据、到期合计台账与清理记录表，以及审计表。
 - `backend/src/constants.py` 和 OpenAPI 定义角色与运行状态。任务状态依次为 queued、running、succeeded 或 failed。
-- `.env.example` 包含回环端口、数据库驱动、Redis 地址、JWT 与 seed 配置。
+- `.env.example` 包含回环端口、数据库驱动、Redis 地址、JWT、seed 与凭单保留期配置。
 - 开发时可以用 `docker compose up -d --build backend worker` 单独迭代 Python 服务。BI 或其他下游可读取导出的 JSON。
 - 停止并清除本次演示数据使用 `docker compose down -v --remove-orphans`。
 

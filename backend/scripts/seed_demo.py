@@ -1,7 +1,7 @@
 import json
 from uuid import NAMESPACE_URL, uuid5
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
 from src.config import DEMO_PASSWORD, PROJECT
 from src.constants import Role
@@ -9,7 +9,8 @@ from src.database import engine
 from src.domain.fixtures import SAMPLE
 from src.domain.inputs import Payload
 from src.encoding import checksum, now_ms
-from src.models import inputs, users
+from src.models import batch_aggregates, inputs, users
+from src.repositories.batches import record_aggregates
 from src.repositories.seed import insert_if_missing
 from src.security.passwords import hash_password
 
@@ -24,10 +25,21 @@ def seed() -> dict:
                     "email": email, "role": role, "password_hash": hash_password(DEMO_PASSWORD),
                 }, "email")
         demo_id = str(uuid5(NAMESPACE_URL, f"{PROJECT}/demo"))
+        created = connection.execute(
+            select(inputs.c.id).where(inputs.c.id == demo_id)
+        ).first() is None
         insert_if_missing(connection, inputs, {
             "id": demo_id, "label": "交班样本", "owner": "admin@demo.local",
             "checksum": checksum(parsed), "payload": parsed, "is_demo": True, "created_at_ms": now_ms(),
         }, "id")
+        has_ledger = connection.execute(
+            select(batch_aggregates.c.input_id).where(batch_aggregates.c.input_id == demo_id)
+        ).first() is not None
+        if created or not has_ledger:
+            connection.execute(
+                delete(batch_aggregates).where(batch_aggregates.c.input_id == demo_id)
+            )
+            record_aggregates(connection, demo_id, Payload.model_validate(parsed))
         return {
             "users": connection.scalar(select(func.count()).select_from(users)),
             "batches": connection.scalar(select(func.count()).select_from(inputs)),

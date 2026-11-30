@@ -7,18 +7,30 @@ from src.models import inputs, results, runs
 from src.repositories.audit import record
 
 
-public = [column for column in runs.c if column.name not in {"claim", "lease_at_ms"}]
+public = [column for column in runs.c if column.name not in {"claim", "lease_at_ms", "parameters"}]
 
 
-def enqueue(batch_id: str, actor: str):
+def _overrides(parameters) -> dict | None:
+    if not parameters:
+        return None
+    return {
+        "minimum_count": parameters.get("minimum_count"),
+        "minimum_increase": parameters.get("minimum_increase"),
+    }
+
+
+def enqueue(batch_id: str, actor: str, overrides: dict | None = None):
     row = {
         "id": new_id(), "input_id": batch_id, "actor": actor,
         "status": Status.QUEUED, "attempts": 0, "created_at_ms": now_ms(),
+        "parameters": _overrides(overrides),
     }
     with engine.begin() as connection:
         connection.execute(runs.insert().values(**row))
         record(connection, actor, Action.QUEUE, row["id"])
-    return row
+    return {key: value for key, value in row.items() if key != "parameters"} | {
+        "overrides": row["parameters"],
+    }
 
 
 def claim_next():
@@ -44,7 +56,9 @@ def claim_next():
             status=Status.RUNNING, attempts=row["attempts"] + 1, claim=claim, lease_at_ms=now + LEASE_MS,
         ))
         payload = connection.execute(select(inputs.c.payload).where(inputs.c.id == row["input_id"])).scalar_one()
-        return row["id"], claim, row["actor"], payload
+        # Thresholds travel with the run so re-claims and retries replay the
+        # exact same comparison the operator requested.
+        return row["id"], claim, row["actor"], payload, _overrides(row["parameters"])
 
 
 def finish(run_id: str, claim: str, actor: str, evidence=None, error=None) -> bool:

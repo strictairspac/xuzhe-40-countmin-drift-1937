@@ -25,4 +25,11 @@ def batch(batch_id: UUID):
 
 @router.post("", status_code=201)
 def create(body: BatchCreate, current: Actor = Depends(can_write)):
-    return create_batch(body.label, body.data.model_dump(mode="json"), current.email)
+    from src.domain.inputs import parse_payload
+
+    try:
+        parsed = parse_payload(body.data)
+    except ValueError as error:
+        raise HTTPException(422, detail=str(error)) from error
+    stored = parsed.model_dump(mode="json")
+    return create_batch(body.label, stored, current.email)

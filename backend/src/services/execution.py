@@ -2,7 +2,6 @@ import logging
 
 from src.database import engine
 from src.domain.engine import compute
-from src.domain.inputs import Payload
 from src.encoding import canonical
 from src.repositories.runs import claim_next, finish
 
@@ -14,9 +13,9 @@ def execute_next() -> bool:
     claimed = claim_next()
     if claimed is None:
         return False
-    run_id, claim, actor, payload = claimed
+    run_id, claim, actor, payload, overrides = claimed
     try:
-        evidence = compute(Payload.model_validate(payload), engine)
+        evidence = compute(payload, engine, overrides)
         canonical(evidence)
     except Exception:
         logger.exception("Domain calculation failed for run %s", run_id)

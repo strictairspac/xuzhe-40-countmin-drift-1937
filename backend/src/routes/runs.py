@@ -24,7 +24,10 @@ def submit(body: RunCreate, current: Actor = Depends(can_write)):
     input_id = str(body.input_id)
     if read_batch(input_id) is None:
         raise HTTPException(404, "Input batch not found")
-    return enqueue(input_id, current.email)
+    overrides = {
+        "minimum_count": body.minimum_count, "minimum_increase": body.minimum_increase,
+    }
+    return enqueue(input_id, current.email, overrides)
 
 
 def require_run(run_id: UUID):

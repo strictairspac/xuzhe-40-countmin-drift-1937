@@ -31,6 +31,7 @@ runs = Table(
     Column("attempts", Integer, nullable=False),
     Column("claim", String(36)),
     Column("lease_at_ms", BigInteger),
+    Column("parameters", JSON),
     Column("error", Text),
     Index("runs_claim_order", "status", "created_at_ms"),
 )
@@ -39,6 +40,27 @@ results = Table(
     Column("run_id", String(36), ForeignKey("runs.id"), primary_key=True),
     Column("checksum", String(64), nullable=False),
     Column("evidence", JSON, nullable=False),
+)
+# Retained per (window, desk, reason code) totals. Built when the input batch is
+# saved, checked before receipts are dropped, and the only source of exact
+# counts left once an old batch has been compacted.
+batch_aggregates = Table(
+    "batch_aggregates", metadata,
+    Column("input_id", String(36), ForeignKey("input_batches.id"), primary_key=True),
+    Column("period", String(8), primary_key=True),
+    Column("desk", String(24), primary_key=True),
+    Column("reason", String(24), primary_key=True),
+    Column("quantity", Integer, nullable=False),
+    Column("receipt_count", Integer, nullable=False),
+)
+batch_purges = Table(
+    "batch_purges", metadata,
+    Column("input_id", String(36), ForeignKey("input_batches.id"), primary_key=True),
+    Column("purged_at_ms", BigInteger, nullable=False),
+    Column("source_checksum", String(64), nullable=False),
+    Column("compacted_checksum", String(64), nullable=False),
+    Column("receipts_removed", Integer, nullable=False),
+    Column("reason_rows", Integer, nullable=False),
 )
 audits = Table(
     "audit_events", metadata,
